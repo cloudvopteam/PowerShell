@@ -31,7 +31,7 @@ $cred = New-Object System.Management.Automation.PSCredential("vdi\vdi_admin", $p
 # -------------------------------------------------------------------------------------------------
 
 # $csvPath: 컴퓨터 목록이 들어있는 CSV 파일의 경로를 변수에 저장합니다.
-$csvPath = "C:\temp\CommandFiles\Gpupdate_Time_Check\compuserlist.csv"
+$csvPath = "C:\temp\CommandFiles\Gpupdate_Time_Check\computerlist.csv"
 
 # $resultFolder: 결과 파일을 저장할 폴더 경로를 변수에 저장합니다.
 $resultFolder = "C:\temp\CommandFiles\Gpupdate_Time_Check\result"
