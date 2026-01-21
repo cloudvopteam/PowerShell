@@ -54,7 +54,13 @@ param (
     [string]$MountDriveLetter = "Z:",
 
     # $WaitSeconds는 드라이브 해제 후 대기할 시간(초)입니다.
-    [int]$WaitSeconds = 5
+    [int]$WaitSeconds = 5,
+
+    # $ThrottleBatchSize는 NAS 부하를 줄이기 위해 몇 개 파일마다 잠시 쉬는지 지정합니다.
+    [int]$ThrottleBatchSize = 500,
+
+    # $ThrottleDelayMs는 배치 처리 후 대기할 시간(밀리초)입니다.
+    [int]$ThrottleDelayMs = 200
 )
 
 # =============================================================================
@@ -194,6 +200,9 @@ foreach ($vol in $volumes) {
                         # 안전 장치: 파일이 맞는지 한번 더 확인 (이미 -File 옵션을 썼지만)
                         if (-not $_.PSIsContainer) {
                             $processedCount++
+                            if ($ThrottleBatchSize -gt 0 -and ($processedCount % $ThrottleBatchSize) -eq 0) {
+                                Start-Sleep -Milliseconds $ThrottleDelayMs
+                            }
                             
                             # [PSCustomObject]는 사용자가 정의한 속성을 가진 객체를 만듭니다.
                             # 나중에 이 객체들이 모여서 CSV의 각 행이 됩니다.
