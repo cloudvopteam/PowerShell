@@ -119,7 +119,7 @@ foreach ($vol in $volumes) {
     Write-Host "`n====================================" -ForegroundColor Yellow
     Write-Host "Volume Name: $volumeName"
     Write-Host "UNC Path:    $uncPath"
-    Write-Host "====================================" -ForegroundColor Yellow
+    Write-Host "=====================================" -ForegroundColor Yellow
 
     # Join-Path는 두 경로를 안전하게 합쳐줍니다. 예: C:\Result + Volume1 -> C:\Result\Volume1
     $volumeResultRoot = Join-Path $ResultRoot $volumeName
