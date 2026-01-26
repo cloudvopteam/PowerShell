@@ -6,7 +6,7 @@
     Citrix VDA 머신을 한 대씩 순차 재부팅합니다.
 .DESCRIPTION
     1) 유지보수 모드(접속 차단)로 전환
-    2) 세션이 종료될 때까지 대기 (옵션: 강제 로그오프)
+    2) 세션이 종료될 때까지 대기 (옵션: 세션 연결 VM 제외)
     3) 재부팅 (New-BrokerHostingPowerAction)
     4) 전원 ON + 등록(Registered) 상태까지 대기
     5) 옵션으로 유지보수 모드 해제
@@ -23,7 +23,7 @@
 .PARAMETER BetweenRebootsSeconds
     머신 간 대기 시간(초)
 .PARAMETER ForceLogoffAfterDrain
-    대기 시간이 지나도 세션이 남아 있으면 강제 로그오프
+    세션 드레인 시간이 초과되면, 세션이 연결된 VM을 재부팅 대상에서 제외
 .PARAMETER ClearMaintenanceMode
     재부팅 성공 후 유지보수 모드 해제
 .EXAMPLE
@@ -44,17 +44,17 @@ param(
 
     # 세션 종료 대기 시간(분)
     [ValidateRange(1, 180)]
-    [int]$DrainTimeoutMinutes = 15,
+    [int]$DrainTimeoutMinutes = 1,
 
     # 재부팅 후 등록 완료까지 대기 시간(분)
     [ValidateRange(1, 180)]
-    [int]$PostRebootWaitMinutes = 20,
+    [int]$PostRebootWaitMinutes = 10,
 
     # 다음 머신으로 넘어가기 전 대기 시간(초)
     [ValidateRange(0, 600)]
     [int]$BetweenRebootsSeconds = 30,
 
-    # 대기 후에도 세션이 남아있다면 강제 로그오프
+    # 세션 드레인 시간이 초과되면, 세션이 연결된 VM을 재부팅 대상에서 제외
     [switch]$ForceLogoffAfterDrain,
 
     # 재부팅 성공 시 유지보수 모드 해제
@@ -68,6 +68,8 @@ param(
 )
 
 begin {
+    $LogFilePath = Join-Path -Path $PSScriptRoot -ChildPath ("Invoke-VdaRollingReboot_{0}.log" -f (Get-Date -Format "yyyyMMdd_HHmmss"))
+
     # 로깅 헬퍼 함수
     function Write-Log {
         param(
@@ -78,7 +80,14 @@ begin {
         $timestamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
         $logMsg = "[$timestamp] [$Type] $Message"
         Write-Host $logMsg -ForegroundColor $Color
+        try {
+            $logMsg | Out-File -FilePath $LogFilePath -Append -Encoding UTF8
+        }
+        catch {
+            Write-Host "[WARN] 로그 파일 기록 실패: $_" -ForegroundColor Yellow
+        }
     }
+    Write-Log "로그 파일: $LogFilePath" "정보" "Gray"
 
     function Normalize-MachineInput {
         param(
@@ -315,7 +324,7 @@ begin {
             }
         }
 
-        $ForceLogoffAfterDrain = Read-YesNo -Prompt "세션 드레인 시간 초과 시 강제 로그오프 할까요?" -Default:$ForceLogoffAfterDrain
+        $ForceLogoffAfterDrain = Read-YesNo -Prompt "세션이 연결된 VM은 제외할까요?" -Default:$ForceLogoffAfterDrain
         $ClearMaintenanceMode = Read-YesNo -Prompt "재부팅 완료 후 유지보수 모드를 해제할까요?" -Default:$ClearMaintenanceMode
     }
 
@@ -502,15 +511,10 @@ process {
         Write-Log "['$target'] 처리를 시작합니다..." "정보" "Cyan"
 
         try {
-            # 1. 유지보수 모드 전환
-            if ($PSCmdlet.ShouldProcess($target, '유지보수 모드 설정')) {
-                Set-BrokerMachine -MachineName $target -InMaintenanceMode $true -ErrorAction Stop
-                Write-Log "['$target'] 유지보수 모드가 설정되었습니다." "정보" "Green"
-            }
-
-            # 2. 세션 드레인 (기존 세션 종료 대기)
+            # 1. 세션 드레인 (기존 세션 종료 대기)
             $drainDeadline = (Get-Date).AddMinutes($DrainTimeoutMinutes)
             $hasActiveSession = $false
+            $skipCurrentMachine = $false
             
             while ($true) {
                 $sessions = Get-BrokerSession -MachineName $target -ErrorAction Stop
@@ -529,18 +533,25 @@ process {
                     Write-Log "['$target'] 세션 대기 시간이 초과되었습니다." "경고" "Yellow"
                     
                     if ($ForceLogoffAfterDrain) {
-                        if ($PSCmdlet.ShouldProcess($target, '세션 강제 로그오프')) {
-                            $sessions | ForEach-Object {
-                                Stop-BrokerSession -SessionId $_.SessionId -ErrorAction Continue
-                            }
-                            Write-Log "['$target'] 강제 로그오프 명령을 보냈습니다." "정보" "Magenta"
-                        }
+                        Write-Log "['$target'] 세션이 연결된 상태이므로 재부팅 대상에서 제외합니다." "경고" "Yellow"
+                        $skipCurrentMachine = $true
                     } else {
                         Write-Log "['$target'] 강제 로그오프 옵션이 꺼져 있어 세션이 남은 상태로 진행합니다." "경고" "Yellow"
                     }
                     break
                 }
                 Start-Sleep -Seconds 30
+            }
+
+            if ($skipCurrentMachine) {
+                Write-Log "['$target'] 재부팅 대상이 아니므로 유지보수 모드를 변경하지 않습니다." "정보" "Gray"
+                continue
+            }
+
+            # 2. 유지보수 모드 전환 (재부팅 대상에만 설정)
+            if ($PSCmdlet.ShouldProcess($target, '유지보수 모드 설정')) {
+                Set-BrokerMachine -MachineName $target -InMaintenanceMode $true -ErrorAction Stop
+                Write-Log "['$target'] 유지보수 모드가 설정되었습니다." "정보" "Green"
             }
 
             # 3. 재부팅 수행 (여기가 핵심!)
