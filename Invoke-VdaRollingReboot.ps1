@@ -22,8 +22,10 @@
     재부팅 후 정상 등록 대기 시간(분)
 .PARAMETER BetweenRebootsSeconds
     머신 간 대기 시간(초)
-.PARAMETER ForceLogoffAfterDrain
+.PARAMETER SkipActiveSessionAfterDrain
     세션 드레인 시간이 초과되면, 세션이 연결된 VM을 재부팅 대상에서 제외
+.PARAMETER SkipActiveSessionImmediately
+    세션이 남아 있으면 타임아웃 전이라도 즉시 재부팅 대상에서 제외
 .PARAMETER ClearMaintenanceMode
     재부팅 성공 후 유지보수 모드 해제
 .EXAMPLE
@@ -55,7 +57,11 @@ param(
     [int]$BetweenRebootsSeconds = 30,
 
     # 세션 드레인 시간이 초과되면, 세션이 연결된 VM을 재부팅 대상에서 제외
-    [switch]$ForceLogoffAfterDrain,
+    [Alias('ForceLogoffAfterDrain')]
+    [switch]$SkipActiveSessionAfterDrain,
+
+    # 세션이 남아 있으면 타임아웃 전이라도 즉시 재부팅 대상에서 제외
+    [switch]$SkipActiveSessionImmediately,
 
     # 재부팅 성공 시 유지보수 모드 해제
     [switch]$ClearMaintenanceMode,
@@ -324,7 +330,8 @@ begin {
             }
         }
 
-        $ForceLogoffAfterDrain = Read-YesNo -Prompt "세션이 연결된 VM은 제외할까요?" -Default:$ForceLogoffAfterDrain
+        $SkipActiveSessionImmediately = Read-YesNo -Prompt "세션이 있으면 즉시 제외할까요?" -Default:$SkipActiveSessionImmediately
+        $SkipActiveSessionAfterDrain = Read-YesNo -Prompt "세션이 연결된 VM은 제외할까요?" -Default:$SkipActiveSessionAfterDrain
         $ClearMaintenanceMode = Read-YesNo -Prompt "재부팅 완료 후 유지보수 모드를 해제할까요?" -Default:$ClearMaintenanceMode
     }
 
@@ -526,14 +533,23 @@ process {
                 }
 
                 $hasActiveSession = $true
-                Write-Log "['$target'] 세션이 남아 있습니다. 종료를 대기합니다... (남은 시간: $(($drainDeadline - (Get-Date)).Minutes)분)" "정보" "Yellow"
+                if ($SkipActiveSessionImmediately) {
+                    Write-Log "['$target'] 세션이 연결된 상태이므로 즉시 재부팅 대상에서 제외합니다." "경고" "Yellow"
+                    $skipCurrentMachine = $true
+                    break
+                }
+                $minutesLeft = [int][Math]::Ceiling(($drainDeadline - (Get-Date)).TotalMinutes)
+                Write-Log "['$target'] 세션이 남아 있습니다. 종료를 대기합니다... (남은 시간: $minutesLeft 분)" "정보" "Yellow"
 
                 # 대기 시간 초과 체크
                 if ((Get-Date) -gt $drainDeadline) {
                     Write-Log "['$target'] 세션 대기 시간이 초과되었습니다." "경고" "Yellow"
                     
-                    if ($ForceLogoffAfterDrain) {
+                    if ($SkipActiveSessionAfterDrain) {
                         Write-Log "['$target'] 세션이 연결된 상태이므로 재부팅 대상에서 제외합니다." "경고" "Yellow"
+                        $skipCurrentMachine = $true
+                    } elseif ($NonInteractive) {
+                        Write-Log "['$target'] NonInteractive 모드이므로 세션이 남은 VM은 재부팅 대상에서 제외합니다." "경고" "Yellow"
                         $skipCurrentMachine = $true
                     } else {
                         Write-Log "['$target'] 강제 로그오프 옵션이 꺼져 있어 세션이 남은 상태로 진행합니다." "경고" "Yellow"
@@ -576,6 +592,13 @@ process {
                 Start-Sleep -Seconds 30
 
                 $state = Get-BrokerMachine -MachineName $target -ErrorAction Stop
+                if (-not $state) {
+                    if ((Get-Date) -gt $rebootDeadline) {
+                        throw "['$target'] 재부팅 후 등록 대기 시간이 초과되었습니다. (현재 상태: unknown)"
+                    }
+                    Write-Log "['$target'] 머신 상태를 조회하지 못했습니다. 재시도합니다..." "경고" "Yellow"
+                    continue
+                }
                 $powerState = $state.PowerState
                 $regState = $state.RegistrationState
 
