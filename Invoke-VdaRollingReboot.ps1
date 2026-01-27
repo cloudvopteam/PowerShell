@@ -35,6 +35,9 @@
 [CmdletBinding(SupportsShouldProcess)]
 param(
     # 아래 3개 중 하나를 지정하거나, vmlist.csv 파일을 사용하십시오.
+    # - DeliveryGroupName: Delivery Group 기준으로 대상 조회
+    # - CatalogName      : Machine Catalog 기준으로 대상 조회
+    # - MachineName      : 특정 머신 이름 목록을 직접 지정
     [Parameter(Mandatory = $false)]
     [string]$DeliveryGroupName,
 
@@ -45,38 +48,50 @@ param(
     [string[]]$MachineName,
 
     # 세션 종료 대기 시간(분)
+    # - 세션이 종료될 때까지 기다리는 최대 시간입니다.
+    # - 1~180분 범위로 제한됩니다.
     [ValidateRange(1, 180)]
     [int]$DrainTimeoutMinutes = 1,
 
     # 재부팅 후 등록 완료까지 대기 시간(분)
+    # - PowerState=On AND RegistrationState=Registered가 될 때까지 대기합니다.
     [ValidateRange(1, 180)]
     [int]$PostRebootWaitMinutes = 10,
 
     # 다음 머신으로 넘어가기 전 대기 시간(초)
+    # - 동시에 여러 대가 재부팅되는 것을 피하기 위한 딜레이입니다.
     [ValidateRange(0, 600)]
     [int]$BetweenRebootsSeconds = 30,
 
     # 세션 드레인 시간이 초과되면, 세션이 연결된 VM을 재부팅 대상에서 제외
+    # - 사용자가 로그오프하지 않으면 해당 VM을 건너뜁니다.
     [Alias('ForceLogoffAfterDrain')]
     [switch]$SkipActiveSessionAfterDrain,
 
     # 세션이 남아 있으면 타임아웃 전이라도 즉시 재부팅 대상에서 제외
+    # - 운영 중인 세션이 있으면 바로 스킵하는 안전 옵션입니다.
     [switch]$SkipActiveSessionImmediately,
 
     # 재부팅 성공 시 유지보수 모드 해제
+    # - 재부팅 후 정상 등록까지 확인되면 유지보수 모드를 끕니다.
     [switch]$ClearMaintenanceMode,
 
     # 인터랙티브 모드 비활성화(자동 실행용)
+    # - 질문/선택 입력을 건너뛰고 파라미터/CSV만으로 실행합니다.
     [switch]$NonInteractive,
 
     # FQDN에서 제거할 DNS 접미사(비워두면 USERDNSDOMAIN 사용)
+    # - 예: "HOST1.corp.local" -> "HOST1"
     [string]$DnsSuffixToTrim
 )
 
 begin {
+    # 로그 파일 경로를 스크립트 폴더 기준으로 생성합니다.
+    # 실행마다 타임스탬프를 붙여 기록을 분리합니다.
     $LogFilePath = Join-Path -Path $PSScriptRoot -ChildPath ("Invoke-VdaRollingReboot_{0}.log" -f (Get-Date -Format "yyyyMMdd_HHmmss"))
 
     # 로깅 헬퍼 함수
+    # - 화면 출력 + 파일 기록을 한 번에 처리합니다.
     function Write-Log {
         param(
             [string]$Message,
@@ -95,6 +110,9 @@ begin {
     }
     Write-Log "로그 파일: $LogFilePath" "정보" "Gray"
 
+    # 입력된 머신 이름을 정규화합니다.
+    # - 앞/뒤 공백, 따옴표 제거
+    # - FQDN의 DNS 접미사 제거
     function Normalize-MachineInput {
         param(
             [Parameter(Mandatory)]
@@ -103,6 +121,7 @@ begin {
         $value = $Name.Trim().Trim('"').Trim("'")
         if (-not $value) { return $null }
 
+        # DNS 접미사가 지정되지 않으면 USERDNSDOMAIN을 사용합니다.
         $suffix = $DnsSuffixToTrim
         if (-not $suffix) { $suffix = $env:USERDNSDOMAIN }
         if ($suffix) {
@@ -116,6 +135,8 @@ begin {
         return $value
     }
 
+    # Citrix Broker Filter에서 사용하는 문자열 이스케이프 처리
+    # (작은따옴표를 두 번으로 변경)
     function Escape-FilterValue {
         param(
             [Parameter(Mandatory)]
@@ -124,6 +145,7 @@ begin {
         return $Value.Replace("'", "''")
     }
 
+    # Y/N 형태의 입력을 받는 헬퍼 함수
     function Read-YesNo {
         param(
             [string]$Prompt,
@@ -139,6 +161,7 @@ begin {
         }
     }
 
+    # 번호 선택 입력을 받는 헬퍼 함수
     function Read-Choice {
         param(
             [string]$Prompt,
@@ -161,6 +184,10 @@ begin {
         }
     }
 
+    # 입력된 머신 이름을 다양한 방식으로 조회합니다.
+    # - 입력 그대로
+    # - DOMAIN\NAME 보정
+    # - MachineName/HostedMachineName/DNSName 필터 조회
     function Resolve-BrokerMachine {
         param(
             [Parameter(Mandatory)]
@@ -228,12 +255,15 @@ begin {
         return @()
     }
 
+    # 기본 CSV 파일은 스크립트와 같은 폴더에 있는 vmlist.csv 입니다.
     $csvFile = Join-Path -Path $PSScriptRoot -ChildPath "vmlist.csv"
     $csvMachineNames = @()
     $csvFileExists = Test-Path $csvFile
     $createdCsvTemplate = $false
 
     # vmlist.csv 파일 확인 및 로드
+    # - MachineName 컬럼이 있으면 그것을 사용합니다.
+    # - 없으면 첫 번째 컬럼을 fallback으로 사용합니다.
     if ($csvFileExists) {
         try {
             $csvData = Import-Csv $csvFile -ErrorAction Stop
@@ -271,6 +301,7 @@ begin {
         }
     }
 
+    # NonInteractive 모드가 아니면, 대상 선택과 옵션을 대화형으로 안내합니다.
     if (-not $NonInteractive) {
         $sourceOptions = @()
         if ($csvFileExists) { $sourceOptions += "vmlist.csv의 머신 목록 사용" }
@@ -330,6 +361,7 @@ begin {
             }
         }
 
+        # 세션이 있는 VM 처리 방식 선택
         $SkipActiveSessionImmediately = Read-YesNo -Prompt "세션이 있으면 즉시 제외할까요?" -Default:$SkipActiveSessionImmediately
         $SkipActiveSessionAfterDrain = Read-YesNo -Prompt "세션이 연결된 VM은 제외할까요?" -Default:$SkipActiveSessionAfterDrain
         $ClearMaintenanceMode = Read-YesNo -Prompt "재부팅 완료 후 유지보수 모드를 해제할까요?" -Default:$ClearMaintenanceMode
@@ -346,6 +378,8 @@ begin {
     }
 
     # Citrix Broker 모듈 로딩 및 Mock Fallback 루틴
+    # - 실제 환경에서는 Citrix.Broker.Admin.V2 모듈을 사용합니다.
+    # - 모듈이 없으면 시뮬레이션(Mock) 모드로 로직만 실행합니다.
     Write-Log "Citrix Broker 모듈을 로드합니다..." "정보" "Gray"
     $IsCitrixLoaded = $false
 
@@ -469,9 +503,11 @@ process {
             }
         }
         elseif ($DeliveryGroupName) {
+            # Delivery Group 기준으로 대상 조회
             $machines = @(Get-BrokerMachine -DesktopGroupName $DeliveryGroupName -MaxRecordCount 10000 -ErrorAction Stop)
         }
         elseif ($CatalogName) {
+            # Catalog 기준으로 대상 조회
             $machines = @(Get-BrokerMachine -CatalogName $CatalogName -MaxRecordCount 10000 -ErrorAction Stop)
         }
         elseif ($csvMachineNames) {
@@ -519,11 +555,13 @@ process {
 
         try {
             # 1. 세션 드레인 (기존 세션 종료 대기)
+            # - 세션이 없으면 바로 재부팅 단계로 진행합니다.
             $drainDeadline = (Get-Date).AddMinutes($DrainTimeoutMinutes)
             $hasActiveSession = $false
             $skipCurrentMachine = $false
             
             while ($true) {
+                # 해당 머신의 세션 목록을 조회합니다.
                 $sessions = Get-BrokerSession -MachineName $target -ErrorAction Stop
                 
                 if (-not $sessions) { 
@@ -565,6 +603,7 @@ process {
             }
 
             # 2. 유지보수 모드 전환 (재부팅 대상에만 설정)
+            # - 사용자가 접속하지 못하도록 차단합니다.
             if ($PSCmdlet.ShouldProcess($target, '유지보수 모드 설정')) {
                 Set-BrokerMachine -MachineName $target -InMaintenanceMode $true -ErrorAction Stop
                 Write-Log "['$target'] 유지보수 모드가 설정되었습니다." "정보" "Green"
@@ -584,6 +623,7 @@ process {
             }
 
             # 4. 재부팅 후 등록 대기
+            # - 정상 상태가 될 때까지 30초 간격으로 확인합니다.
             Write-Log "['$target'] 재부팅 후 등록(Registered) 상태를 대기합니다... (최대 $PostRebootWaitMinutes 분)" "정보" "Gray"
             $rebootDeadline = (Get-Date).AddMinutes($PostRebootWaitMinutes)
             
@@ -591,6 +631,7 @@ process {
                 # 잠깐 대기 후 상태 조회 (바로 조회하면 이전 상태일 수 있음)
                 Start-Sleep -Seconds 30
 
+                # 재부팅 후 상태 재조회
                 $state = Get-BrokerMachine -MachineName $target -ErrorAction Stop
                 if (-not $state) {
                     if ((Get-Date) -gt $rebootDeadline) {
@@ -614,7 +655,7 @@ process {
                     throw "['$target'] 재부팅 후 등록 대기 시간이 초과되었습니다. (현재 상태: $powerState / $regState)"
                 }
                 
-                Write-Log "['$target'] 대기 건너뜁니다... (전원: $powerState, 상태: $regState)" "정보" "Gray"
+                Write-Log "['$target'] 대기 중... (전원: $powerState, 상태: $regState)" "정보" "Gray"
             }
 
             # 5. 유지보수 모드 해제 (옵션)
